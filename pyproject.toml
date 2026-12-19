@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lims-lite"
+version = "0.1.0"
+description = "A local sample ledger: samples, custody, instrument batches, measurements, QC and export."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "beici-dev" }]
+
+[tool.setuptools]
+script-files = ["lims"]
+packages = []

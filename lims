@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""lims-lite · 本地样品台账
+
+一个只做记录的 SQLite 台账：样品、仪器批次、测量、链式保管、QC 汇总、导出。
+
+隐私默认：样品坐标单独存表，导出时默认不含，必须显式 --include-location。
+
+用法：
+    lims init <db>
+    lims sample <db> --id S-001 --kind clay [--lat 0.0 --lon 0.0 --region EXAMPLE]
+    lims batch <db> --instrument ICP-MS --standard "NIST 610" --operator 某人
+    lims measure <db> --sample S-001 --batch 1 --analyte Li --value 42 --unit ppm
+    lims custody <db> --sample S-001 --action registered --actor 某人
+    lims show <db> --sample S-001
+    lims qc <db>
+    lims export <db> --out measurements.csv [--include-location]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS samples (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT '',
+  registered_at TEXT NOT NULL,
+  storage TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sample_location (
+  sample_id TEXT PRIMARY KEY REFERENCES samples(id),
+  lat REAL, lon REAL, region TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument TEXT NOT NULL DEFAULT '',
+  standard TEXT NOT NULL DEFAULT '',
+  operator TEXT NOT NULL DEFAULT '',
+  opened_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS measurements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sample_id TEXT NOT NULL REFERENCES samples(id),
+  batch_id INTEGER REFERENCES batches(id),
+  analyte TEXT NOT NULL,
+  value REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  uncertainty REAL,
+  lod REAL,
+  qc_flag TEXT NOT NULL DEFAULT 'ok',
+  measured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS custody (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sample_id TEXT NOT NULL REFERENCES samples(id),
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+"""
+
+QC_FLAGS = ("ok", "duplicate", "blank", "crm")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def connect(path: str, *, must_exist: bool = False) -> sqlite3.Connection:
+    p = Path(path).expanduser()
+    if must_exist and not p.is_file():
+        sys.exit(f"数据库不存在：{p}（先运行 lims init）")
+    conn = sqlite3.connect(p)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    conn = connect(args.db)
+    conn.executescript(SCHEMA)
+    conn.commit()
+    print(f"已初始化：{Path(args.db).expanduser()}")
+    return 0
+
+
+def cmd_sample(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    try:
+        conn.execute(
+            "INSERT INTO samples (id, kind, registered_at, storage, notes) VALUES (?, ?, ?, ?, ?)",
+            (args.id, args.kind, now(), args.storage, args.notes),
+        )
+    except sqlite3.IntegrityError:
+        sys.exit(f"样品已存在：{args.id}")
+    if args.lat is not None or args.lon is not None or args.region:
+        conn.execute(
+            "INSERT INTO sample_location (sample_id, lat, lon, region) VALUES (?, ?, ?, ?)",
+            (args.id, args.lat, args.lon, args.region),
+        )
+    conn.commit()
+    print(f"已登记样品 {args.id}")
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    cur = conn.execute(
+        "INSERT INTO batches (instrument, standard, operator, opened_at) VALUES (?, ?, ?, ?)",
+        (args.instrument, args.standard, args.operator, now()),
+    )
+    conn.commit()
+    print(f"已建批次 #{cur.lastrowid}（{args.instrument}）")
+    return 0
+
+
+def cmd_measure(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    if args.qc not in QC_FLAGS:
+        sys.exit(f"qc 必须是：{', '.join(QC_FLAGS)}")
+    try:
+        conn.execute(
+            "INSERT INTO measurements (sample_id, batch_id, analyte, value, unit, uncertainty, lod, qc_flag, measured_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (args.sample, args.batch, args.analyte, args.value, args.unit,
+             args.uncertainty, args.lod, args.qc, now()),
+        )
+    except sqlite3.IntegrityError as e:
+        sys.exit(f"无法记录测量：{e}")
+    conn.commit()
+    return 0
+
+
+def cmd_custody(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    try:
+        conn.execute(
+            "INSERT INTO custody (sample_id, action, actor, at, note) VALUES (?, ?, ?, ?, ?)",
+            (args.sample, args.action, args.actor, now(), args.note),
+        )
+    except sqlite3.IntegrityError:
+        sys.exit(f"样品不存在：{args.sample}")
+    conn.commit()
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    s = conn.execute("SELECT * FROM samples WHERE id = ?", (args.sample,)).fetchone()
+    if s is None:
+        sys.exit(f"样品不存在：{args.sample}")
+    print(f"样品 {s['id']} · {s['kind']} · 登记于 {s['registered_at']}"
+          + (f" · 存放 {s['storage']}" if s["storage"] else ""))
+    if s["notes"]:
+        print(f"  备注：{s['notes']}")
+    loc = conn.execute("SELECT * FROM sample_location WHERE sample_id = ?", (args.sample,)).fetchone()
+    if loc is not None:
+        print(f"  位置：{loc['lat']}, {loc['lon']} {loc['region']}（默认不导出）")
+    rows = conn.execute(
+        "SELECT analyte, value, unit, uncertainty, qc_flag, measured_at FROM measurements"
+        " WHERE sample_id = ? ORDER BY id", (args.sample,)).fetchall()
+    for r in rows:
+        unc = f" ± {r['uncertainty']}" if r["uncertainty"] is not None else ""
+        print(f"  {r['analyte']}: {r['value']}{unc} {r['unit']} [{r['qc_flag']}] {r['measured_at']}")
+    for r in conn.execute("SELECT action, actor, at FROM custody WHERE sample_id = ? ORDER BY id", (args.sample,)):
+        print(f"  保管：{r['at']} {r['action']} {r['actor']}")
+    return 0
+
+
+def cmd_qc(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    rows = conn.execute(
+        "SELECT b.id AS batch, m.analyte, m.qc_flag, m.value FROM measurements m"
+        " JOIN batches b ON b.id = m.batch_id ORDER BY b.id, m.analyte").fetchall()
+    groups: dict[tuple, dict] = {}
+    for r in rows:
+        g = groups.setdefault((r["batch"], r["analyte"]),
+                              {"n": 0, "duplicate": 0, "blank": 0, "crm": 0, "crm_values": []})
+        g["n"] += 1
+        if r["qc_flag"] in ("duplicate", "blank", "crm"):
+            g[r["qc_flag"]] += 1
+        if r["qc_flag"] == "crm":
+            g["crm_values"].append(r["value"])
+    print(f"{'batch':>5} {'analyte':<8} {'n':>3} {'dup':>3} {'blank':>5} {'crm':>3} {'crm mean':>9} {'crm sd':>8}")
+    for (batch, analyte), g in groups.items():
+        vals = g["crm_values"]
+        mean = sum(vals) / len(vals) if vals else float("nan")
+        sd = (sum((v - mean) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5 if len(vals) > 1 else float("nan")
+        print(f"{batch:>5} {analyte:<8} {g['n']:>3} {g['duplicate']:>3} {g['blank']:>5}"
+              f" {g['crm']:>3} {mean:>9.4g} {sd:>8.4g}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    conn = connect(args.db, must_exist=True)
+    cols = ["sample_id", "kind", "analyte", "value", "unit", "uncertainty", "lod",
+            "qc_flag", "batch", "instrument", "standard", "measured_at"]
+    sql = ("SELECT m.sample_id, s.kind, m.analyte, m.value, m.unit, m.uncertainty, m.lod,"
+           " m.qc_flag, m.batch_id, b.instrument, b.standard, m.measured_at"
+           " FROM measurements m JOIN samples s ON s.id = m.sample_id"
+           " LEFT JOIN batches b ON b.id = m.batch_id ORDER BY m.id")
+    if args.include_location:
+        cols += ["lat", "lon", "region"]
+        sql = ("SELECT m.sample_id, s.kind, m.analyte, m.value, m.unit, m.uncertainty, m.lod,"
+               " m.qc_flag, m.batch_id, b.instrument, b.standard, m.measured_at,"
+               " l.lat, l.lon, l.region"
+               " FROM measurements m JOIN samples s ON s.id = m.sample_id"
+               " LEFT JOIN batches b ON b.id = m.batch_id"
+               " LEFT JOIN sample_location l ON l.sample_id = s.id ORDER BY m.id")
+    rows = conn.execute(sql).fetchall()
+    out = Path(args.out).expanduser()
+    with out.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow(list(r))
+    print(f"已导出 {len(rows)} 行到 {out}" + ("（含坐标）" if args.include_location else "（不含坐标）"))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="lims", description="lims-lite · 本地样品台账")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="初始化数据库")
+    p.add_argument("db")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("sample", help="登记样品")
+    p.add_argument("db")
+    p.add_argument("--id", required=True)
+    p.add_argument("--kind", default="")
+    p.add_argument("--storage", default="")
+    p.add_argument("--notes", default="")
+    p.add_argument("--lat", type=float)
+    p.add_argument("--lon", type=float)
+    p.add_argument("--region", default="")
+    p.set_defaults(func=cmd_sample)
+
+    p = sub.add_parser("batch", help="登记仪器批次")
+    p.add_argument("db")
+    p.add_argument("--instrument", default="")
+    p.add_argument("--standard", default="")
+    p.add_argument("--operator", default="")
+    p.set_defaults(func=cmd_batch)
+
+    p = sub.add_parser("measure", help="记录测量")
+    p.add_argument("db")
+    p.add_argument("--sample", required=True)
+    p.add_argument("--batch", type=int)
+    p.add_argument("--analyte", required=True)
+    p.add_argument("--value", type=float, required=True)
+    p.add_argument("--unit", default="")
+    p.add_argument("--uncertainty", type=float)
+    p.add_argument("--lod", type=float)
+    p.add_argument("--qc", default="ok", choices=QC_FLAGS)
+    p.set_defaults(func=cmd_measure)
+
+    p = sub.add_parser("custody", help="记录链式保管事件")
+    p.add_argument("db")
+    p.add_argument("--sample", required=True)
+    p.add_argument("--action", required=True)
+    p.add_argument("--actor", default="")
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_custody)
+
+    p = sub.add_parser("show", help="查看样品")
+    p.add_argument("db")
+    p.add_argument("--sample", required=True)
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("qc", help="QC 汇总（重复样、空白、标准物质）")
+    p.add_argument("db")
+    p.set_defaults(func=cmd_qc)
+
+    p = sub.add_parser("export", help="导出测量表")
+    p.add_argument("db")
+    p.add_argument("--out", required=True)
+    p.add_argument("--include-location", action="store_true", help="同时导出样品坐标（默认不含）")
+    p.set_defaults(func=cmd_export)
+
+    args = ap.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
