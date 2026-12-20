@@ -90,5 +90,34 @@ class CustodyTest(Base):
         self.assertEqual(r.returncode, 1)
 
 
+class WorkflowTest(Base):
+    def test_end_to_end(self):
+        steps = [
+            ("sample", self.db, "--id", "S-001", "--kind", "clay"),
+            ("batch", self.db, "--instrument", "ICP-MS", "--standard", "NIST 610",
+             "--operator", "test"),
+            ("measure", self.db, "--sample", "S-001", "--batch", "1", "--analyte", "Li",
+             "--value", "42.3", "--unit", "ppm", "--qc", "crm"),
+            ("custody", self.db, "--sample", "S-001", "--action", "registered", "--actor", "test"),
+        ]
+        for args in steps:
+            r = run(*args)
+            self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+
+        r = run("show", self.db, "--sample", "S-001")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("S-001", r.stdout)
+
+        r = run("qc", self.db)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        out = self.tmp / "measurements.csv"
+        r = run("export", self.db, "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("Li", text)
+        self.assertIn("42.3", text)
+
+
 if __name__ == "__main__":
     unittest.main()
