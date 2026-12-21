@@ -1,5 +1,7 @@
 # lims-lite
 
+[![CI](https://github.com/beici-dev/lims-lite/actions/workflows/ci.yml/badge.svg)](https://github.com/beici-dev/lims-lite/actions/workflows/ci.yml)
+
 > 一个只做记录的本地样品台账。
 
 给单人或小团队用的最小 LIMS：样品登记、链式保管、仪器批次、测量、QC 汇总、导出。SQLite 单文件，零依赖。
