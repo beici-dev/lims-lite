@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "lims-lite"
 version = "0.1.0"
 description = "A local sample ledger: samples, custody, instrument batches, measurements, QC and export."
+keywords = ["laboratory", "samples", "lims", "sqlite"]
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -14,3 +15,7 @@ authors = [{ name = "beici-dev" }]
 [tool.setuptools]
 script-files = ["lims"]
 packages = []
+
+[project.urls]
+Repository = "https://github.com/beici-dev/lims-lite"
+Documentation = "https://github.com/beici-dev/lims-lite#readme"
