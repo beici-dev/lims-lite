@@ -36,6 +36,23 @@ class SampleTest(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("已存在", r.stderr)
 
+    def test_bad_coordinates(self):
+        r = run("sample", self.db, "--id", "S-002", "--lat", "25.1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("同时给出", r.stderr)
+        r = run("sample", self.db, "--id", "S-003", "--lat", "95.0", "--lon", "10.0")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("超出范围", r.stderr)
+
+
+class MeasureTest(Base):
+    def test_negative_uncertainty_rejected(self):
+        run("sample", self.db, "--id", "S-001")
+        r = run("measure", self.db, "--sample", "S-001", "--analyte", "Li",
+                "--value", "42", "--uncertainty", "-1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--uncertainty", r.stderr)
+
 
 class ExportTest(Base):
     def test_location_private_by_default(self):

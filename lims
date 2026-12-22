@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -76,6 +77,8 @@ def connect(path: str, *, must_exist: bool = False) -> sqlite3.Connection:
     p = Path(path).expanduser()
     if must_exist and not p.is_file():
         sys.exit(f"数据库不存在：{p}（先运行 lims init）")
+    if not must_exist:
+        p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(p)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -99,7 +102,12 @@ def cmd_sample(args: argparse.Namespace) -> int:
         )
     except sqlite3.IntegrityError:
         sys.exit(f"样品已存在：{args.id}")
-    if args.lat is not None or args.lon is not None or args.region:
+    if (args.lat is None) != (args.lon is None):
+        sys.exit("坐标必须同时给出 --lat 与 --lon")
+    if args.lat is not None:
+        if not (-90 <= args.lat <= 90 and -180 <= args.lon <= 180):
+            sys.exit("坐标超出范围：纬度 [-90, 90]，经度 [-180, 180]")
+    if args.lat is not None or args.region:
         conn.execute(
             "INSERT INTO sample_location (sample_id, lat, lon, region) VALUES (?, ?, ?, ?)",
             (args.id, args.lat, args.lon, args.region),
@@ -124,6 +132,13 @@ def cmd_measure(args: argparse.Namespace) -> int:
     conn = connect(args.db, must_exist=True)
     if args.qc not in QC_FLAGS:
         sys.exit(f"qc 必须是：{', '.join(QC_FLAGS)}")
+    for name, val in (("value", args.value), ("uncertainty", args.uncertainty), ("lod", args.lod)):
+        if val is not None and not math.isfinite(val):
+            sys.exit(f"--{name} 必须是有限数")
+    if args.uncertainty is not None and args.uncertainty < 0:
+        sys.exit("--uncertainty 不能为负")
+    if args.lod is not None and args.lod < 0:
+        sys.exit("--lod 不能为负")
     try:
         conn.execute(
             "INSERT INTO measurements (sample_id, batch_id, analyte, value, unit, uncertainty, lod, qc_flag, measured_at)"
