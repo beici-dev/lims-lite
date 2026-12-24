@@ -30,7 +30,7 @@ class Base(unittest.TestCase):
 class SampleTest(Base):
     def test_register_and_duplicate(self):
         r = run("sample", self.db, "--id", "S-001", "--kind", "clay",
-                "--lat", "25.1", "--lon", "102.7", "--region", "EXAMPLE")
+                "--lat", "0.0", "--lon", "0.0", "--region", "EXAMPLE")
         self.assertEqual(r.returncode, 0, r.stderr)
         r = run("sample", self.db, "--id", "S-001")
         self.assertEqual(r.returncode, 1)
@@ -57,7 +57,7 @@ class MeasureTest(Base):
 class ExportTest(Base):
     def test_location_private_by_default(self):
         run("sample", self.db, "--id", "S-001", "--kind", "clay",
-            "--lat", "25.1", "--lon", "102.7")
+            "--lat", "0.0", "--lon", "0.0")
         run("measure", self.db, "--sample", "S-001", "--analyte", "Li",
             "--value", "42", "--unit", "ppm")
         out = self.tmp / "m.csv"
